@@ -66,6 +66,22 @@ object PickupVerdict {
     /** 软终态：可能被物流文案翻案（驿站代签「已签收待确认」就是这一类） */
     val SOFT_TERMINAL = listOf("已签收", "已收货", "已完成", "完成", "已取走", "已取件", "已取货")
 
+    /**
+     * ★ v1.4.35：**换货 / 补寄流程中的单**，其「订单级」物流状态（track/status）说的是**上一件**，
+     * 不能拿来判当前这件已取走。真机取证：
+     *   订单 `261108-103913909791958`，`order_status_prompt=待用户确认换货商品`，
+     *   `tracking_number=79157218098006`，而 `track/status` 回 `OUT_CABINET` ⇒
+     *   旧代码在同一轮里「途中剔除 + 取件码候选跳过」，两栏都看不见这一单。
+     *
+     * 判据：出现 换货/补寄/售后 且**没有**完成态词（成功/关闭/完成/已解决/结束/取消/退款）。
+     * 「换货/补寄成功」仍按终态处理 —— HARD_TERMINAL 里的 `补寄成功` 照旧命中。
+     */
+    fun isExchangeInProgress(text: String): Boolean {
+        val s = text.trim()
+        if (listOf("换货", "补寄", "售后").none { s.contains(it) }) return false
+        return listOf("成功", "关闭", "完成", "已解决", "结束", "取消", "退款").none { s.contains(it) }
+    }
+
     /** 文案里的「在途」信号 */
     val MSG_IN_TRANSIT = listOf(
         "运输中", "运送中", "派送", "派件", "发往", "已揽收", "已收件", "中转", "分拣",
@@ -182,7 +198,12 @@ object PickupVerdict {
         }
 
         // ⑥ 硬终态（订单状态）—— 文案也救不回来
-        HARD_TERMINAL.firstOrNull { status.contains(it) }?.let {
+        // ★ v1.4.35：唯一例外是「售后」——换货/补寄进行中的单子常被归在售后里，
+        //   但那是**上一件**的售后，新包裹还得显示物流（见 [isExchangeInProgress]）。
+        val exchangeNow = isExchangeInProgress(status + " " + i.shippingMsg)
+        HARD_TERMINAL.firstOrNull { w ->
+            status.contains(w) && !(w == "售后" && exchangeNow)
+        }?.let {
             return Verdict(Sink.HIDDEN, "硬终态「$it」")
         }
 

@@ -336,8 +336,9 @@ android {
         //   不是刷新控件 —— 已在 PullRefreshLayout 里关掉子树全部 overscroll。
         // ★★ v1.4.33：点「一键申请权限」不再重建设置页（会滚回顶部），改原地刷新三行状态。
         // ★★ v1.4.34：合并上游 1.4.5 的两项 —— AI 识别取件码（正则兜底，可选）+ Item.title。
-        versionCode = 753
-        versionName = "1.4.34"
+        // ★★ v1.4.35：顺丰末端 SF-x-xxxx 取件码识别；拼多多换货/补寄单不再被上一件的 OUT_CABINET 误杀。
+        versionCode = 754
+        versionName = "1.4.35"
     }
 
     buildTypes {

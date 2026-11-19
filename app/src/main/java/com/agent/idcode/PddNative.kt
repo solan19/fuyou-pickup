@@ -900,9 +900,11 @@ object PddNative {
                 Log.i("PddNative", "取件码候选跳过：无待取信号 order=${o.optString("order_sn")}")
                 false
             } else {
-                val sn = o.optString("order_sn")
-                val prompt = statusOf(o)
-                // 只检查订单状态字段。整份订单 JSON 里还会包含「申请退款」按钮等操作文案，
+                    val sn = o.optString("order_sn")
+                    val prompt = statusOf(o)
+                    // ★ v1.4.35：换货/补寄进行中 —— 订单级 track 状态属于上一件，不据此掐掉新包裹
+                    val exchangeNow = PickupVerdict.isExchangeInProgress(prompt)
+                    // 只检查订单状态字段。整份订单 JSON 里还会包含「申请退款」按钮等操作文案，
                 // 把它们当成订单终态会误伤真实待取件（实测 status=3、待收货、IN_CABINET）。
                 val hard = PickupVerdict.HARD_TERMINAL.firstOrNull { prompt.contains(it) }
                 val terminal = isPickupTerminal(o)
@@ -911,10 +913,10 @@ object PddNative {
                     false
                 } else {
                     val track = PddChannel.lastTrackStatus[sn]
-                    if (track == "GOT") {
+                    if (track == "GOT" && !exchangeNow) {
                         Log.i("PddNative", "取件码候选跳过 $sn：track=GOT（已取件）")
                         false
-                    } else if (track == "OUT_CABINET" && !prompt.contains("待确认") &&
+                    } else if (track == "OUT_CABINET" && !exchangeNow && !prompt.contains("待确认") &&
                         !prompt.contains("待收货") && !prompt.contains("待取")) {
                         Log.i("PddNative", "取件码候选跳过 $sn：track=OUT_CABINET 且无待取文案")
                         false

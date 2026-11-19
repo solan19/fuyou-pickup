@@ -776,8 +776,22 @@ class MainActivity : Activity() {
                             val pendingConfirm = t.status.contains("待确认") || t.status.contains("待收货") ||
                                     t.status.contains("待取") ||
                                     t.latest.contains("待确认") || t.latest.contains("待收货")
-                            val takenForSure = en == "GOT" ||
-                                    ((en == "OUT_CABINET" || en == "SIGN") && !pendingConfirm)
+                            // ★★ v1.4.35：换货 / 补寄进行中的单，**订单级** track 状态说的是
+                            //   上一件（真机：待用户确认换货商品 + OUT_CABINET ⇒ 新包裹被误杀），
+                            //   所以这一轮不认它的"已取走"，改由当前运单的轨迹决定去留。
+                            val exchangeNow = PickupVerdict.isExchangeInProgress(
+                                t.status + " " + t.latest
+                            )
+                            val takenForSure = !exchangeNow && (en == "GOT" ||
+                                    ((en == "OUT_CABINET" || en == "SIGN") && !pendingConfirm))
+                            if (exchangeNow) {
+                                Log.i(
+                                    "PddEnum",
+                                    "途中保留 ${t.orderSn}：换货/补寄进行中（「${t.status}」，" +
+                                            "枚举 $en 属上一件）"
+                                )
+                                liftAutoPickedForExchange(t.orderSn)
+                            }
                             if (takenForSure) {
                                 // ★ vc357：开关开着时给取件码卡打灰标（卡还在，途中不再显示）
                                 if (autoPickedTagOn()) {
@@ -805,9 +819,13 @@ class MainActivity : Activity() {
                             }
                             // ★ vc354：枚举说 DEPARTURE（已实证 2/2=在途）⇒ 跳过后续文案过滤，
                             //   避免"订单状态写已签收、实际还在路上"的单被误杀
-                            val enumTransit = en == "DEPARTURE"
+                            val enumTransit = en == "DEPARTURE" || exchangeNow
                             if (enumTransit) {
-                                Log.i("PddEnum", "途中保留 ${t.orderSn}：枚举 DEPARTURE（在途，跳过文案过滤）")
+                                Log.i(
+                                    "PddEnum",
+                                    "途中保留 ${t.orderSn}：${if (exchangeNow) "换货进行中" else "枚举 DEPARTURE"}" +
+                                            "（在途，跳过文案/枚举过滤）"
+                                )
                             }
                             // ★ vc345：cabinet 接口确认这个件**已到站有码** ⇒ 转进取件码栏，
                             //   不再当"在途"（同志 10-20 报：PO-261017-… 该进取件码却只在途中）。
@@ -14764,6 +14782,30 @@ class MainActivity : Activity() {
         p.optString("mailNo").ifEmpty { p.optString("packageId") }.ifEmpty { p.optString("pickupCode") }
 
     /** 各源取缓存键用的单号：pdd=订单号；cainiao=运单号；jd=订单号 */
+    /**
+     * ★ v1.4.35：撤销旧版本给「换货中」单子误打的「已取件」标记。
+     *
+     * 根因链：OUT_CABINET（上一件的状态）⇒ 自动打已取标签 ⇒ 写进 MuteStore ⇒
+     * 即使修了枚举口径，卡仍被 `TransitRules` 判 MUTED 不显示。
+     * 只做**一次性**撤销（SP 打标），之后用户对同一单再做的标记不再被自动改动。
+     */
+    private fun liftAutoPickedForExchange(orderSn: String) {
+        if (orderSn.isBlank()) return
+        val sp = getSharedPreferences("idcode_prefs", MODE_PRIVATE)
+        val key = "exchange_unpicked:$orderSn"
+        if (sp.getBoolean(key, false)) return
+        try {
+            MuteStore.remove(this, "picked:pdd:$orderSn")
+            PddCodeStore.get(this, "pdd:$orderSn")?.let { c ->
+                if (c.pickedAt != 0L) PddCodeStore.put(this, "pdd:$orderSn", c.copy(pickedAt = 0L))
+            }
+            sp.edit().putBoolean(key, true).apply()
+            Log.i("PddEnum", "撤销旧版误打的已取件标记：$orderSn")
+        } catch (t: Throwable) {
+            SafeRun.w("PddEnum", t)
+        }
+    }
+
     private fun pickKey(src: String, p: JSONObject): String? = when (src) {
         "pdd" -> p.optString("orderSn").ifEmpty { p.optString("waybillNo") }.ifEmpty { null }
         "cainiao" -> cainiaoKey(p).ifEmpty { null }
@@ -16109,7 +16151,7 @@ class MainActivity : Activity() {
             listOf(
                 "已取货", "已取件", "已签收", "已收货", "已完成", "已取消", "已退款",
                 "交易关闭", "交易成功", "待评价", "已评价",
-                "退款", "换货", "补寄", "已关闭", "已失效"
+                "退款", "换货成功", "补寄成功", "已关闭", "已失效"
             ).any { st.contains(it) }
         }
 

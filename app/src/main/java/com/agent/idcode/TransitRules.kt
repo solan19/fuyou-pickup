@@ -197,6 +197,13 @@ object TransitRules {
 
         // ③ 已有取件码 ⇒ 已进入取件码那条链（同志 12:54 口径）。
         if (c.code.isNotBlank()) {
+            // ★ v1.4.35：换货 / 补寄进行中的件是**两栏都要**的 ——
+            //   码给取件码栏（到站了），但件还在换货流程里，用户要能看物流。
+            //   真机：261108-103913909791958（待用户确认换货商品）码 444-29-8006
+            //   在取件码页有卡，在途页却 0 件 ⇒ "有换货快递但不显示物流"。
+            if (PickupVerdict.isExchangeInProgress(c.orderStatus + " " + c.latest)) {
+                return Decision(true, Kind.TRANSIT, "换货/补寄进行中（有码也留在途中看物流）")
+            }
             return Decision(false, Kind.AT_STATION, "已有取件码 ${c.code}")
         }
 
@@ -268,6 +275,7 @@ object TransitRules {
             Triple("已取走在途", Card(orderStatus = "待收货", latest = "已取件 您的快件已被领取", waybill = "YT6"), false),
             Triple("到站待取", Card(orderStatus = "待收货", latest = "快件已到站，请及时取件", waybill = "YT7"), false),
             Triple("已有取件码", Card(orderStatus = "待收货", latest = "运输中", code = "114-4-9453", waybill = "YT8"), false),
+            Triple("换货有码仍看物流", Card(orderStatus = "待用户确认换货商品", latest = "待用户确认换货商品", code = "444-29-8006", waybill = "79157218098006"), true),
             Triple("已标记取件", Card(orderStatus = "待收货", latest = "运输中", waybill = "YT9", pickedAt = 1L), false),
             Triple("三无", Card(orderStatus = "", latest = "", waybill = ""), false),
             Triple("退款", Card(orderStatus = "退款成功", latest = "已发货", waybill = "YT10"), false),

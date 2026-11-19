@@ -140,6 +140,22 @@ object NotifyRules {
         """(?<![0-9A-Za-z])(\d{6,12})(?![0-9A-Za-z])(?=[^\d]{0,12}(?:取件|提货|自提|驿站|快递柜|柜|货架|格口))"""
     )
 
+    /**
+     * ★ v1.4.35：**顺丰末端格口码** `SF-5-5613`（驿小哥 / 校园顺丰点）。
+     *
+     * 为什么单独一条、不塞进 [P_LABELLED]：那种写法的通知是
+     *   「可凭 SF-5-5613 到店…提取」—— 前缀只有「凭」一个字（词表里是「凭码」），
+     *   且码后面隔了 7 个字才是「提取」（P_DASH 要的是「自提/取件」）⇒ 两条旧正则全漏。
+     * `SF-` 是顺丰格口码独有的字面前缀，不会和运单号（`SF1572433049992`，无双横杠）混，
+     * 所以可以放心按形态认，仍受外层 [hasPickupContext] 强语义闸约束。
+     *
+     * ★ 别把「SF」直接写进 [P_LABELLED] 的词表：那会把「顺丰运单号 SF1572…」也当码抠。
+     */
+    private val P_SF_GRID = Regex(
+        """(?<![0-9A-Za-z])(SF[-－—][0-9]{1,2}[-－—][0-9]{3,6})(?![0-9A-Za-z])""",
+        RegexOption.IGNORE_CASE
+    )
+
     /** 数字前面出现这些词 ⇒ 几乎肯定是单号/电话/金额，不是取件码 */
     private val NUMBER_PREFIX_WORDS = listOf(
         "单号", "订单", "运单", "尾号", "电话", "手机", "金额", "￥", "¥", "编号:"
@@ -187,6 +203,11 @@ object NotifyRules {
             val c = (m.groupValues.getOrNull(1) ?: "").trim()
             if (plausible(c)) return normalize(c)
         }
+        // ★ v1.4.35：顺丰 SF-格口码 先于泛化的横杠码 —— 它的前缀最特殊、误判面最小
+        P_SF_GRID.findAll(text).forEach { m ->
+            val c = (m.groupValues.getOrNull(1) ?: "").trim()
+            if (plausible(c)) return normalize(c)
+        }
         P_DASH.findAll(text).forEach { m ->
             val c = (m.groupValues.getOrNull(1) ?: "").trim()
             if (plausible(c)) return normalize(c)
@@ -216,7 +237,7 @@ object NotifyRules {
     /** 从通知文本里尽力认出驿站 / 快递柜名 */
     fun stationOf(text: String): String {
         val m = Regex(
-            """([\u4e00-\u9fa5A-Za-z0-9]{2,18}(?:驿站|快递柜|代收点|自提点|服务点|便利店|柜机|丰巢|菜鸟))"""
+            """([\u4e00-\u9fa5A-Za-z0-9]{2,18}(?:驿站|快递柜|代收点|自提点|服务点|便利店|柜机|丰巢|菜鸟|顺丰快递点|顺丰快递|快递点|快递站))"""
         ).find(text)
         return m?.groupValues?.get(1)?.trim()?.take(60).orEmpty()
     }
@@ -243,6 +264,9 @@ object NotifyRules {
         Sample("xhs", "薯店自提：提货码 66-1-2200，货架 A3", "66-1-2200"),
         Sample("cainiao", "取件码 12-3-4567，包裹已到 XX 菜鸟驿站，请尽快领取", "12-3-4567"),
         Sample("hive", "丰巢柜机取件码 88990011，格口 3 号，请取件", "88990011"),
+        // ★ v1.4.35：驿小哥 / 校园顺丰点真实短信（"可凭…到店…提取"）
+        Sample("wx", "【驿小哥】您的顺丰快递9731已到药科大学爱心超市隔壁顺丰快递，可凭SF-5-5613到店药科南校店提取。", "SF-5-5613"),
+        Sample("wx", "顺丰速运：您的运单 SF1572433049992 已发货，请注意查收", ""),
         Sample("wx", "团长通知：团购到货，自提码 WX-3312，请到自提点取货", "WX-3312"),
         Sample("ks", "快手小店：提货码 55-8-9001，请到 XX 驿站取件", "55-8-9001"),
         Sample("mt", "美团优选：货架号 M-09，请到自提点提货", "M-09"),
