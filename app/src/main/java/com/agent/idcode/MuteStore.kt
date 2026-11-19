@@ -292,7 +292,24 @@ object MuteStore {
             val ewb = norm(e.waybill)
             val ecd = norm(e.code)
             // ① 订单号：最强，永久有效
-            if (eos.isNotEmpty() && os.isNotEmpty() && eos == os) return e
+            //    ★★ v1.4.36：**换货例外** —— 换货件与原商品共用订单号，只是运单号/取件码不同。
+            //    订单号相同只是"同一笔交易"，不代表"同一个包裹"。换货后一单挂两件：
+            //    · 双方运单号都有且不同 ⇒ 铁定两个包裹（新件），整条记录不适用于本次查询；
+            //      即便取件码撞车（驿站复用旧格口码，v1.4.11 实证）也不能误杀 ⇒ 直接 continue。
+            //    · 运单号无法区分（一方为空）时，才退而用取件码区分。
+            //    只有"能区分且没区分开"或"无法区分"时才认这条订单号命中。
+            if (eos.isNotEmpty() && os.isNotEmpty() && eos == os) {
+                // 运单号是比取件码更强的"包裹身份"。同一订单号下：
+                //  - 双方运单号都有且不同 ⇒ 铁定两个包裹 ⇒ 跳过整条记录（含取件码判据，
+                //    否则新件撞上驿站复用的旧格口码会被 ③ 救回来误杀）；
+                //  - 运单号至少一方缺失、但双方取件码都有且不同 ⇒ 也判为不同包裹 ⇒ 跳过；
+                //  - 其余（运单号相同，或无从区分）⇒ 订单号命中，认这条。
+                val bothWaybill = ewb.isNotEmpty() && wb.isNotEmpty()
+                val diffParcel = if (bothWaybill) ewb != wb
+                else (ecd.isNotEmpty() && cd.isNotEmpty() && ecd != cd)
+                if (diffParcel) continue
+                return e
+            }
             // ② 运单号：准强，限 60 天（会被承运商回收再发）
             if (ewb.isNotEmpty() && wb.isNotEmpty() && ewb == wb && fresh(e.ts, now, WAYBILL_TTL_MS)) return e
             // ③ 取件码：弱，限 7 天（格口码天天复用）
@@ -329,13 +346,25 @@ object MuteStore {
         val list = entries(c)
         val now = if (e.ts > 0) e.ts else System.currentTimeMillis()
         val exist = list.firstOrNull { old ->
-            (usable(e.orderSn) && usable(old.orderSn) && norm(old.orderSn) == norm(e.orderSn)) ||
-                    (usable(e.waybill) && usable(old.waybill) && norm(old.waybill) == norm(e.waybill)) ||
+            // ★★ v1.4.36：先判"是不是同一订单下的两个不同包裹"（换货件 vs 原商品）——
+            //   订单号相同、但运单号（强身份）不同 ⇒ 铁定两件，绝不合并；
+            //   运单号缺失时才退用取件码。与 blocks() 的换货例外同口径。
+            val sameOrder = usable(e.orderSn) && usable(old.orderSn) &&
+                    norm(old.orderSn) == norm(e.orderSn)
+            val bothWaybill = usable(e.waybill) && usable(old.waybill)
+            val differentParcel = if (sameOrder) {
+                if (bothWaybill) norm(old.waybill) != norm(e.waybill)
+                else usable(e.code) && usable(old.code) && norm(old.code) != norm(e.code)
+            } else false
+            !differentParcel && (
+                    (sameOrder) ||
+                    (bothWaybill && norm(old.waybill) == norm(e.waybill)) ||
                     // ★ v1.4.26：与 blocks() 同口径 —— 驿站任一侧为空时按「码」合并，
                     //   否则通知抓码（无驿站）与手动删除（有驿站）会各存一条，同一件事两份记录。
                     (usable(e.code) && usable(old.code) && norm(old.code) == norm(e.code) &&
                             (norm(old.station).isEmpty() || norm(e.station).isEmpty() ||
                                     norm(old.station) == norm(e.station)))
+                    )
         }
         if (exist != null) {
             val merged = exist.copy(

@@ -57,6 +57,13 @@ object PickupGate {
             if (c.code.isBlank()) continue
             if (c.pickedAt != 0L) continue
             val orderSn = k.substringAfter(':', "")
+            // ★★ v1.4.36：换货进行中的订单 —— 缓存里残留的取件码属于**旧件**，
+            //   新件还在途没码。展示层统一挡住，避免用户拿旧码白跑。
+            //   （在途扫描会 mark/unmark 这个集合；换货完成后新码正常显示。）
+            if (orderSn.isNotBlank() && ExchangeStore.isExchange(ctx, orderSn)) {
+                Log.i(TAG, "换货中的旧取件码不发布：${c.code}（单 $orderSn）")
+                continue
+            }
             val hit = try {
                 MuteStore.blocks(ctx, c.src, orderSn, c.waybill, c.code, c.station)
             } catch (t: Throwable) {

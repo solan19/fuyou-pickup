@@ -119,7 +119,10 @@ object PddNative {
          * 实测 2026-11-09：11 个在途单**全部**带这条（形如「运输中 预计最晚后天送达 | 中通快递：…」），
          * 而物流轨迹文本只有部分承运商会写「预计【X月X日】到达」⇒ 只从轨迹抠 ETA 必然缺一大半。
          */
-        val etaHint: String = ""
+        val etaHint: String = "",
+        /** ★ v1.4.36：换货/售后进行中时，商家**重发**的新运单号（售后详情里抠到）。
+         *  非空 = 这张卡是「换货中」：waybill 已换成新号，旧取件码必须隐藏（见调用方）。 */
+        val exchangeWaybill: String = ""
     )
 
     /**
@@ -902,8 +905,15 @@ object PddNative {
             } else {
                     val sn = o.optString("order_sn")
                     val prompt = statusOf(o)
-                    // ★ v1.4.35：换货/补寄进行中 —— 订单级 track 状态属于上一件，不据此掐掉新包裹
-                    val exchangeNow = PickupVerdict.isExchangeInProgress(prompt)
+                    // ★★ v1.4.36：换货/补寄进行中的单**整体不作为取件码候选**。
+                    //   它订单号下挂的取件码是**旧件**的（已不存在）；新件还在途、根本没有码。
+                    //   抓它只会把旧码写回缓存 ⇒ 用户拿旧码白跑。换货完成后状态变终态，
+                    //   下一轮自然恢复抓取新码（此处 exchangeNow 自动变 false）。
+                    val exchangeNow = PickupVerdict.isExchangeInProgress(prompt + " " + o.optString("shipping_message"))
+                    if (exchangeNow) {
+                        Log.i("PddNative", "取件码候选跳过 $sn：换货/补寄进行中（新件未到，旧码不作数）")
+                        false
+                    } else {
                     // 只检查订单状态字段。整份订单 JSON 里还会包含「申请退款」按钮等操作文案，
                 // 把它们当成订单终态会误伤真实待取件（实测 status=3、待收货、IN_CABINET）。
                 val hard = PickupVerdict.HARD_TERMINAL.firstOrNull { prompt.contains(it) }
@@ -930,6 +940,7 @@ object PddNative {
                         } else true
                     }
                 }
+                    } // ★ v1.4.36：闭合「换货进行中」的 else 分支
             }
         }
         val bySn = LinkedHashMap<String, JSONObject>()
@@ -1228,8 +1239,26 @@ object PddNative {
                 continue
             }
             // ★ vc252：运单号 + 物流页直链 —— 订单列表接口自带，零额外请求
-            val wb = waybillOf(o)
-            val eu = expressUrlOf(o)
+            var wb = waybillOf(o)
+            var eu = expressUrlOf(o)
+            // ★★ v1.4.36：换货/售后进行中的单 —— 订单列表的 tracking_number 是**旧件**，
+            //   新件单号只在售后详情 HTML 里。抓出来覆盖 wb，并打 exchangeWaybill 标记，
+            //   供上层显示「换货中」+隐藏旧取件码。失败则保留旧行为（不影响其它单）。
+            var exchWb = ""
+            val asId = PddAfterSale.afterSalesIdOf(o)
+            if (asId.isNotEmpty() && PickupVerdict.isExchangeInProgress(status + " " + msg0)) {
+                val asResult = PddAfterSale.newWaybill(ses.cookie, sn, asId)
+                exchWb = asResult.waybill
+                if (exchWb.isNotEmpty() && exchWb != wb) {
+                    Log.i("PddNative", "在途单 $sn 换货新单号 $exchWb（旧件 $wb）→ 轨迹改用新单号")
+                    // ★★ 直链必须换成售后详情里那条**带 after_sales_id / refer_scene=aftersales**
+                    //   的新件直链，拼多多才会渲染「换货」tab。只替换 URL 里的 tracking_number
+                    //   不够（真机实证：页面仍默认渲染旧件轨迹）。兜底才用"替换单号"的旧直链。
+                    eu = if (asResult.expressUrl.isNotEmpty()) asResult.expressUrl
+                    else Regex("""(tracking_number=)[0-9]+""").replace(eu, "\$1$exchWb")
+                    wb = exchWb
+                }
+            }
             // ★ vc350（2026-10-22 同志截图实证）：**没有物流信号的单不是快递** ——
             //   多多买菜/虚拟商品/未发货类的特征：无运单号、无「查看物流」直链、物流文案为空，
             //   订单状态恒「待收货」。它不该被当成"在途快递"（详情页也只会写待收货）。
@@ -1250,7 +1279,8 @@ object PddNative {
                     phone = PddChannel.findPhone(o),
                     waybill = wb,
                     expressUrl = eu,
-                    etaHint = etaHintOf(o)
+                    etaHint = etaHintOf(o),
+                    exchangeWaybill = exchWb
                 )
             )
         }

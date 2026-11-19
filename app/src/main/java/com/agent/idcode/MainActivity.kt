@@ -657,6 +657,24 @@ class MainActivity : Activity() {
             //   PO-261017-… 明明该进取件码栏，却只在在途快递里）。
             //   `express/cabinet/{order_sn}` 是权威判据：有码 ⇒ 已到站。
             //   每单 10 分钟限频、最多查 8 单、3 线程并行 —— 不给接口添负担。
+            // ★★ v1.4.36：换货进行中的单 —— 标记到 ExchangeStore（展示层据此挡住旧取件码），
+            //   并清掉它订单号下挂的**旧件取件码 + 旧轨迹缓存**。那枚码属于已不存在的旧件，
+            //   新件还在途没码；留着只会让用户拿旧码白跑。换货完成后订单不再是换货态，
+            //   这里会 unmark，新码正常显示。
+            rep?.items?.let { items ->
+                val exchanging = items.filter { it.exchangeWaybill.isNotEmpty() }
+                exchanging.forEach { t ->
+                    ExchangeStore.mark(this, t.orderSn)
+                    PddCodeStore.remove(this, "pdd:${t.orderSn}")
+                    // 轨迹缓存 key 是订单号，里面躺着旧件的轨迹 ⇒ 一并清掉
+                    pddTransitTraceCache.remove(t.orderSn)
+                    Log.i("PddAfterSale", "换货单标记+清旧码/轨迹：${t.orderSn}（新单 ${t.exchangeWaybill} 在途）")
+                }
+                // 本轮出现在在途、但已不是换货态的单 ⇒ 解除标记（换货完成后恢复新码显示）
+                val exchangeSns = exchanging.map { it.orderSn }.toSet()
+                items.filter { it.exchangeWaybill.isEmpty() && ExchangeStore.isExchange(this, it.orderSn) }
+                    .forEach { ExchangeStore.unmark(this, it.orderSn) }
+            }
             val arrived = HashMap<String, Pair<String, String>>()
             if (rep != null && rep.ok) {
                 try {
@@ -882,7 +900,11 @@ class MainActivity : Activity() {
                                 put("src", "pdd")
                                 put("goodsName", t.goods)
                                 put("statusText", t.status)
-                                put("latest", t.latest)
+                                // ★ v1.4.36：换货单的 shipping_message 是**旧件**的
+                                //   （"已送达菜鸟驿站"，会误导用户去取旧码）⇒ 换成换货提示，
+                                //   真实轨迹由下面的新单号物流页增强写回。
+                                put("latest", if (t.exchangeWaybill.isNotEmpty())
+                                    "换货新件运输中，点击查看最新物流" else t.latest)
                                 put("trackLink", "")
                                 put("waybillNo", t.orderSn)
                                 // ★★ v1.4.5：**把订单号单独留一份**。
@@ -896,6 +918,11 @@ class MainActivity : Activity() {
                                 put("realWaybill", t.waybill)
                                 put("expressUrl", t.expressUrl)
                                 put("etaHint", t.etaHint)   // ★ vc696：订单列表自带的预计送达
+                                // ★ v1.4.36：换货进行中 —— 新运单号（realWaybill 已是它），
+                                //   UI 据此显示「换货中」并隐藏旧取件码。
+                                if (t.exchangeWaybill.isNotEmpty()) {
+                                    put("exchangeWaybill", t.exchangeWaybill)
+                                }
                             })
                         }
                         Log.i("PddEnum", "本轮 kept=${kept.size}：" + kept.joinToString(",") { it.optString("waybillNo") })
@@ -2467,6 +2494,9 @@ class MainActivity : Activity() {
             // ★ vc692：信息行 —— 快递公司 · 物流单号 · 预计到达（不展开就能一眼看到）
             run {
                 val bits = ArrayList<String>()
+                // ★ v1.4.36：换货中的卡明确打标 —— 这件的取件码属于旧件、已隐藏；
+                //   显示的是新件在途物流，让用户不要拿旧码去驿站。
+                if (pkg.optString("exchangeWaybill").isNotEmpty()) bits.add("换货中")
                 courierTagOf(pkg)?.let { bits.add(it) }
                 val wbReal = pkg.optString("realWaybill").trim()
                 val wbNo = pkg.optString("waybillNo").trim()
@@ -7611,7 +7641,8 @@ class MainActivity : Activity() {
         val effCode = preferRealPddCode(oldCached?.code.orEmpty(), effWb, code)
         val stationKept = preferRealPddStation(oldCached?.station.orEmpty(), station)
             .ifEmpty { oldCached?.station.orEmpty() }
-        if (key !in pickupMutedAll()) {
+        // ★ v1.4.36：换货进行中的单不写码（旧件码会被反复写回，害用户白跑）
+        if (key !in pickupMutedAll() && !ExchangeStore.isExchange(this, sn)) {
             PddCodeStore.put(
                 this, key, PddCodeStore.Cached(
                     src = "pdd", code = effCode, station = stationKept,
@@ -15649,7 +15680,8 @@ class MainActivity : Activity() {
                 }
             }
         }
-        if (key !in pickupMutedAll()) {
+        // ★ v1.4.36：换货进行中的单不写码（旧件码会被反复写回，害用户白跑）
+        if (key !in pickupMutedAll() && !ExchangeStore.isExchange(this, sn)) {
             PddCodeStore.put(
                 this, key, PddCodeStore.Cached(
                     src = "pdd", code = effCode, station = station,
