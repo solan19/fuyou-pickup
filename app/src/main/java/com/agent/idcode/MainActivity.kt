@@ -5044,6 +5044,70 @@ class MainActivity : Activity() {
             val r = NotifyCodeSink.persist(this, pid, t, c)
             Log.i("DebugNotify", r.reason)
         }
+        // ★ v1.4.34：验证 AI 兜底链路（只做判定、不落盘，用来核对 Key / 接口地址是否通）
+        //   adb shell am start -n com.agent.idcode/.MainActivity \
+        //     --es debug_ai_text "【驿小哥】您的顺丰快递9731已到…可凭SF-5-5613到店提取。"
+        // ★ v1.4.34：调试用 —— 直接写 AI 配置（省得在软键盘里敲 URL/Key）
+        //   adb shell am start -n com.agent.idcode/.MainActivity \
+        //     --es debug_ai_base "http://127.0.0.1:8899/v1" --es debug_ai_model m --es debug_ai_key sk-x
+        // ★ v1.4.34：解析/校验自检（不联网）—— 确认模型回复能被正确解析、脏码能被挡掉
+        //   adb shell am start -n com.agent.idcode/.MainActivity --ez debug_ai_selftest true
+        if (intent?.getBooleanExtra("debug_ai_selftest", false) == true) {
+            val cases = listOf(
+                "{\"status\":\"pickup\",\"code\":\"SF-5-5613\",\"address\":\"药科大学顺丰快递点\",\"confidence\":0.95,\"reason\":\"到店\"}" to "SF-5-5613",
+                "{\"status\":\"not_pickup\",\"code\":\"\",\"address\":\"\",\"confidence\":0.9,\"reason\":\"运输中\"}" to "",
+                "{\"status\":\"pickup\",\"code\":\"SF1572433049992\",\"address\":\"x\",\"confidence\":0.9,\"reason\":\"误抄运单号\"}" to "",
+                "{\"status\":\"notpickup\",\"code\":\"\",\"address\":\"\",\"confidence\":0.9,\"reason\":\"少下划线\"}" to ""
+            )
+            for ((raw, expect) in cases) {
+                val v = AiJudge.parse(raw)
+                val got = v?.code.orEmpty()
+                Log.i("DebugAi", "selftest ${if (got == expect) "PASS" else "FAIL"} " +
+                        "status=${v?.status} code='$got' 期望='$expect'")
+            }
+            // OpenAI 包装体：`{"choices":[{"message":{"content":"{...}"}}]}`（真机 mock 实测暴露的形态）
+            val wrapped = JSONObject().put("choices", JSONArray().put(
+                JSONObject().put("message", JSONObject().put(
+                    "content",
+                    "{\"status\":\"pickup\",\"code\":\"8-2-6023\",\"address\":\"驿站\"," +
+                            "\"confidence\":0.9,\"reason\":\"x\"}"
+                ))
+            )).toString()
+            val wv = AiJudge.parse(wrapped)
+            Log.i("DebugAi", "selftest ${if (wv?.code == "8-2-6023") "PASS" else "FAIL"} " +
+                    "包装体 code='${wv?.code.orEmpty()}' status=${wv?.status}")
+        }
+        // ★ v1.4.34：把 AI 配置恢复成出厂（关、DeepSeek 预设、清 Key）
+        if (intent?.getBooleanExtra("debug_ai_reset", false) == true) {
+            AiJudge.save(this, AiJudge.Config(
+                enabled = false,
+                provider = "deepseek",
+                baseUrl = "https://api.deepseek.com/v1",
+                model = "deepseek-chat",
+                apiKey = ""
+            ))
+            Log.i("DebugAi", "reset → ${AiJudge.statusText(this)}")
+        }
+        if (intent?.hasExtra("debug_ai_base") == true) {
+            val c = AiJudge.config(this)
+            AiJudge.save(this, c.copy(
+                enabled = true,
+                baseUrl = intent.getStringExtra("debug_ai_base").orEmpty().ifBlank { c.baseUrl },
+                model = intent.getStringExtra("debug_ai_model").orEmpty().ifBlank { c.model },
+                apiKey = intent.getStringExtra("debug_ai_key").orEmpty().ifBlank { c.apiKey }
+            ))
+            Log.i("DebugAi", "config → ${AiJudge.statusText(this)}")
+        }
+        if (intent?.hasExtra("debug_ai_text") == true) {
+            val t = intent.getStringExtra("debug_ai_text").orEmpty()
+            Thread {
+                val v = AiJudge.judge(this, t)
+                Log.i("DebugAi", "judge → " + (v?.let {
+                    "status=${it.status} code=${it.code} addr=${it.address} " +
+                            "conf=${it.confidence} why=${it.reason}"
+                } ?: "null"))
+            }.start()
+        }
         if (intent?.getBooleanExtra("debug_remind_now", false) == true) {
             Log.i("DebugRemind", "试发提醒：" + RemindScheduler.testNow(this) + " 件")
         }
@@ -12729,6 +12793,32 @@ class MainActivity : Activity() {
                     )
                 }
             ) { on, _ -> NotifyPrefs.setEnabled(this@MainActivity, on) })
+            // ★ v1.4.34：AI 兜底（只在正则没抠到码时才问模型；开关默认关）
+            val tvAiStatus = TextView(this@MainActivity).apply {
+                text = AiJudge.statusText(this@MainActivity)
+                textSize = 13f
+                setTextColor(if (AiJudge.enabled(this@MainActivity)) cTextSecondary else cTextTertiary)
+            }
+            nCard.addView(trackRow(
+                "AI 识别取件码",
+                tvAiStatus,
+                onMoreClick = {
+                    infoDialog(
+                        "AI 识别取件码",
+                        "正则抓不到码时才把这一条通知发给大模型判断（截断 1200 字），" +
+                                "不会上传历史通知，也不读白名单之外的 App。\n\n" +
+                                "模型给的码要过形态校验，落盘仍走屏蔽名单与作废码闸。" +
+                                "没有 Key 时这一层完全不跑，其它功能不受影响。"
+                    )
+                }
+            ) {
+                showAiConfigDialog {
+                    tvAiStatus.text = AiJudge.statusText(this@MainActivity)
+                    tvAiStatus.setTextColor(
+                        if (AiJudge.enabled(this@MainActivity)) cTextSecondary else cTextTertiary
+                    )
+                }
+            })
             for (p in NotifyRules.PLATFORMS) {
                 nCard.addView(switchRow(
                     p.label,
@@ -18637,6 +18727,92 @@ class MainActivity : Activity() {
         setTextColor(cTextTertiary)
         setPadding((UiTok.S16 * dp).toInt(), 0,
                    (UiTok.S16 * dp).toInt(), (UiTok.S8 * dp).toInt())
+    }
+
+    /**
+     * ★ v1.4.34：AI 识别取件码的配置弹窗（对齐上游 1.4.5 的 AiPicker 配置面）。
+     *
+     * 只加设置页里的**一行**入口，不动任何既有行与配色：输入框统一走 [tintDialogInputs]，
+     * 弹窗统一走 [showAnimated]，与「通知抓取」那一排完全同款。
+     */
+    private fun showAiConfigDialog(onSaved: () -> Unit) {
+        try {
+            val cfg = AiJudge.config(this)
+            val pad = (UiTok.S16 * dp).toInt()
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(pad, (UiTok.S8 * dp).toInt(), pad, (UiTok.S8 * dp).toInt())
+            }
+            val cbEnabled = CheckBox(this).apply {
+                text = "启用（正则抓不到码时才调用）"
+                textSize = 14f
+                isChecked = cfg.enabled
+                setTextColor(cTextPrimary)
+            }
+            fun field(hintText: String, value: String): android.widget.EditText =
+                android.widget.EditText(this).apply {
+                    hint = hintText
+                    setText(value)
+                    textSize = 14f
+                    setSingleLine(true)
+                }
+            val etBase = field("接口地址（以 /v1 结尾，如 https://api.deepseek.com/v1）", cfg.baseUrl)
+            val etModel = field("模型名（如 deepseek-chat）", cfg.model)
+            val etKey = field("API Key", cfg.apiKey).apply {
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                        android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            box.addView(cbEnabled)
+            for (v in listOf(etBase, etModel, etKey)) {
+                box.addView(v, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (UiTok.S8 * dp).toInt() })
+            }
+            box.addView(TextView(this).apply {
+                text = "只把「正则没抓到码」的那一条通知发出去（截断 1200 字）；" +
+                        "Key 只存在本机 files/ai_key.dat，不明文、不上传别处。"
+                textSize = 12f
+                setTextColor(cTextTertiary)
+                setPadding(0, (UiTok.S8 * dp).toInt(), 0, 0)
+            })
+            tintDialogInputs(box)
+            val dlg = AlertDialog.Builder(this)
+                .setTitle("AI 识别取件码")
+                .setView(ScrollView(this).apply { addView(box) })
+                .setNegativeButton("取消", null)
+                .setPositiveButton("保存", null)
+                .showAnimated()
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val base = etBase.text.toString().trim()
+                val model = etModel.text.toString().trim()
+                val key = etKey.text.toString().trim()
+                if (cbEnabled.isChecked && (base.isEmpty() || model.isEmpty() || key.isEmpty())) {
+                    appToast(this, "请先把接口地址、模型名、API Key 填好", true)
+                    return@setOnClickListener
+                }
+                val preset = AiJudge.PRESETS.firstOrNull { it.baseUrl.isNotBlank() && it.baseUrl == base }
+                AiJudge.save(this, AiJudge.Config(
+                    enabled = cbEnabled.isChecked,
+                    provider = preset?.key ?: "custom",
+                    baseUrl = base,
+                    model = model,
+                    apiKey = key,
+                    customName = cfg.customName
+                ))
+                Log.i("AiJudge", "配置已保存：enabled=${cbEnabled.isChecked} base=$base model=$model " +
+                        "key=${if (key.isEmpty()) "空" else "已填(${key.length}字)"}")
+                onSaved()
+                dlg.dismiss()
+                appToast(
+                    this,
+                    if (cbEnabled.isChecked) "AI 识别已开启" else "AI 识别已关闭",
+                    true
+                )
+            }
+        } catch (t: Throwable) {
+            SafeRun.w("AiJudge", t)
+            appToast(this, "打开配置失败：${t.message}", true)
+        }
     }
 
     /**

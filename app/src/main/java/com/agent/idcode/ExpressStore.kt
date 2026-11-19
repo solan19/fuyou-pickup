@@ -52,7 +52,15 @@ object ExpressStore {
         val statusText: String = "",
         val latest: String = "",
         val pickupCode: String = "",
-        val stationText: String = ""
+        val stationText: String = "",
+        /**
+         * ★ v1.4.34：商品名 / 标题（对齐上游 1.4.5 的 `Item.title`）。
+         *
+         * **只入数据、不上屏** —— 同志 2026-11-19 明确「不要改我的 UI」，所以这一版
+         * 只把上游的字段先接住（快照里存下来、合并时不丢），等哪天真要显示再取。
+         * 字段缺省空串，旧快照读出来自然兼容，不需要迁移。
+         */
+        val title: String = ""
     ) {
         /** 变化判定的指纹 */
         fun fingerprint(): String = "$statusText\u0001$latest"
@@ -65,6 +73,7 @@ object ExpressStore {
             put("latest", latest)
             put("pickupCode", pickupCode)
             put("stationText", stationText)
+            if (title.isNotBlank()) put("title", title)
         }
 
         companion object {
@@ -75,7 +84,8 @@ object ExpressStore {
                 statusText = o.optString("statusText"),
                 latest = o.optString("latest"),
                 pickupCode = o.optString("pickupCode"),
-                stationText = o.optString("stationText")
+                stationText = o.optString("stationText"),
+                title = o.optString("title")
             )
         }
     }
@@ -353,6 +363,13 @@ object ExpressStore {
                 if (src == "pdd") p.optString("nickName") else ""
             }
         }
+        // ★ v1.4.34：商品名（上游取 goodsName/productName/name/title/goodsTitle 五个，
+        //   这里刻意**不取 `name`** —— 那一路在某些平台的返回里是收货人姓名，不该落盘）
+        val title = p.optString("goodsName").ifBlank {
+            p.optString("productName").ifBlank {
+                p.optString("goodsTitle").ifBlank { p.optString("title") }
+            }
+        }
         return Item(
             no = no,
             src = src,
@@ -360,7 +377,8 @@ object ExpressStore {
             statusText = p.optString("statusText"),
             latest = p.optString("latest").ifBlank { station },
             pickupCode = p.optString("pickupCode"),
-            stationText = station
+            stationText = station,
+            title = title
         )
     }
 }

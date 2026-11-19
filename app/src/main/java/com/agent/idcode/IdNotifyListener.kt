@@ -76,11 +76,53 @@ class IdNotifyListener : NotificationListenerService() {
                 return
             }
             Log.i(TAG, "${platform.label}：像取件消息但没抠到码（来源 ${s.packageName}）")
+            // ★ v1.4.34：正则没抠到 ⇒ 交给 AI 兜一次（异步，不阻塞通知回调；
+            //   码不合法/判 not_pickup 一律不写，落盘仍走 NotifyCodeSink 全部门禁）
+            askAi(text, platform.id)
         }
 
         // ② 弱信号也值得抓一轮：到站 / 派件类通知常不带码，码由接口给
         if (NotifyRules.looksLikeExpress(text, platform)) {
             maybeTriggerImmediateFetch(s.packageName)
+        }
+    }
+
+    /**
+     * ★ v1.4.34：**AI 兜底通道**（对齐上游 1.4.5 的 AiPicker 行为）。
+     *
+     * 只在「正则没抠到码」时才会走到这里，所以它永远不会覆盖 [NotifyRules] 已经认出的结果。
+     * 三条硬约束：
+     *  1. 单线程串行跑 —— 通知可能连发，并发打模型既烧钱又乱序；
+     *  2. 模型给的码必须过 [AiJudge.plausibleCode]（[AiJudge.judge] 内部已过滤一次）；
+     *  3. 落盘走 [NotifyCodeSink.persist]，屏蔽名单/作废码/同码去重/同单号冲突一条不少。
+     */
+    private fun askAi(text: String, platformId: String) {
+        if (!AiJudge.enabled(this)) return
+        try {
+            AiJudge.executor.execute {
+                try {
+                    val ctx = applicationContext
+                    val v = AiJudge.judge(ctx, text) ?: return@execute
+                    if (!v.isPickup) {
+                        Log.i(TAG, "AI 判 not_pickup（${v.reason}），本条不写")
+                        return@execute
+                    }
+                    if (v.code.isBlank()) {
+                        Log.i(TAG, "AI 判 pickup 但没给码（${v.reason}）⇒ 只记日志")
+                        return@execute
+                    }
+                    val r = NotifyCodeSink.persist(
+                        ctx, platformId, text, v.code,
+                        station = v.address,
+                        waybill = NotifyRules.waybillOf(text)
+                    )
+                    Log.i(TAG, "AI 兜底 → ${r.reason}")
+                } catch (t: Throwable) {
+                    SafeRun.w(TAG, t)
+                }
+            }
+        } catch (t: Throwable) {
+            SafeRun.w(TAG, t)
         }
     }
 
